@@ -1,0 +1,9 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<title>Tests</title>
+<pre id="r">Running…</pre>
+<script type="module">
+  import { report, failed } from './engine.test.js';
+  document.getElementById('r').textContent = report;
+  document.title = failed.length ? `${failed.length} failed` : 'All passed';
+</script>
