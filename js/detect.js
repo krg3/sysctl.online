@@ -7,6 +7,7 @@ export const DETECT_COMMAND = [
   '(',
   '. /etc/os-release; echo "distro=$ID $ID_LIKE"',
   'echo "kernel=$(uname -r)"',
+  'echo "cpus=$(nproc)"',
   'echo "virt=$(systemd-detect-virt 2>/dev/null)"',
   `awk '/^MemTotal/{print "mem_kb=" $2}' /proc/meminfo`,
   `awk 'NR>1{print "swap=" $1}' /proc/swaps`,
@@ -24,7 +25,7 @@ const CONTAINER_VIRT = ['lxc', 'lxc-libvirt', 'openvz', 'docker', 'podman', 'sys
 export function parseDetection(text) {
   const all = {};
   for (const line of String(text).split(/\r?\n/)) {
-    const m = /^\s*(distro|kernel|virt|mem_kb|swap|nodes|disk|nic|ipv6)=(.*)$/.exec(line);
+    const m = /^\s*(distro|kernel|cpus|virt|mem_kb|swap|nodes|disk|nic|ipv6)=(.*)$/.exec(line);
     if (m) (all[m[1]] ??= []).push(m[2].trim());
   }
   const one = (k) => all[k]?.[0] ?? '';
@@ -43,6 +44,9 @@ export function parseDetection(text) {
 
   const k = parseKernel(one('kernel'));
   if (k) { answers.kernel = k.join('.'); found.push('kernel'); }
+
+  const cpus = Number(one('cpus'));
+  if (cpus > 0) { answers.cores = cpus; found.push('CPU cores'); }
 
   const virt = one('virt');
   if (virt) {

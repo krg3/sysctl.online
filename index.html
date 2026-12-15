@@ -6,7 +6,7 @@
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'; require-trusted-types-for 'script'">
 <meta name="referrer" content="no-referrer">
 <title>sysctl.conf generator for Linux | sysctl.online</title>
-<meta name="description" content="Answer a few questions about your Linux system and get a sysctl.conf tuned for its hardware, network and workload, with a reason for every setting.">
+<meta name="description" content="Answer a few questions about your Linux system and get a tuned sysctl.conf, plus matching config for PostgreSQL, MySQL, Redis, nginx, PHP-FPM and ZFS.">
 <link rel="canonical" href="https://sysctl.online/">
 <meta property="og:title" content="sysctl.conf generator for Linux">
 <meta property="og:description" content="A sysctl.conf tuned for your hardware, network and workload, with a reason for every setting.">
@@ -22,7 +22,7 @@
 <a class="skip" href="#config">Skip to your config</a>
 
 <header class="top">
-  <a class="mark" href="/">sysctl.online <span>= 1</span></a>
+  <a class="mark" href="/">sysctl.online</a>
   <nav aria-label="Page">
     <a href="#apply">How to apply</a>
     <a href="#settings">Every setting explained</a>
@@ -32,7 +32,7 @@
 <main>
   <section class="intro">
     <h1>A sysctl.conf tuned for your Linux system</h1>
-    <p>Describe the machine and the file updates as you go. Your answers stay in this browser.</p>
+    <p>Describe the machine and the file updates as you go. Add PostgreSQL, nginx and other programs to tune them together. Your answers stay in this browser.</p>
   </section>
 
   <noscript><p class="noscript">This page builds the file in your browser, so it needs JavaScript turned on.</p></noscript>
@@ -48,6 +48,12 @@
         <p id="detect-out" role="status"></p>
       </details>
       <form id="form" autocomplete="off"></form>
+      <section class="group" id="plan" aria-labelledby="plan-h" hidden>
+        <h2 id="plan-h">How memory is split</h2>
+        <p class="help">Every file here uses this same split, so they never promise the same memory twice.</p>
+        <p id="plan-over" class="warn" role="status" hidden>This adds up to more memory than the machine has. Lower one of the amounts you entered, or choose fewer programs.</p>
+        <dl id="plan-rows"></dl>
+      </section>
     </div>
 
     <section class="result" id="config" aria-labelledby="config-h" tabindex="-1">
@@ -55,6 +61,7 @@
         <h2 id="config-h">Your config</h2>
         <p id="count" role="status"></p>
       </div>
+      <div id="tabs" role="tablist" aria-label="Config files" hidden></div>
       <div class="actions">
         <button type="button" class="btn primary" id="download">Download file</button>
         <button type="button" class="btn" id="copy">Copy</button>

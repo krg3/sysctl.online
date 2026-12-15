@@ -7,6 +7,8 @@
 //   - Every setting carries a reason a sysadmin can check.
 
 import { parseKernel } from './questions.js';
+import { postgresSharedBuffers } from './programs/postgres.js';
+import { memoryPlan } from './memory.js';
 
 export const FILE_NAME = '99-z-sysctl-online.conf';
 export const FILE_PATH = `/etc/sysctl.d/${FILE_NAME}`;
@@ -16,7 +18,7 @@ const MiB = 1024 * KiB;
 const GiB = 1024 * MiB;
 
 const RTT_SECONDS = { lan: 0.001, region: 0.03, world: 0.15, sat: 0.6 };
-const PEAK_CONNS = { s: 1_000, m: 10_000, l: 100_000, xl: 1_000_000 };
+export const PEAK_CONNS = { s: 1_000, m: 10_000, l: 100_000, xl: 1_000_000 };
 
 export const SECTIONS = [
   ['forwarding', 'Packet forwarding'],
@@ -35,6 +37,13 @@ const pow2ceil = (n) => 2 ** Math.ceil(Math.log2(n));
 const pow2floor = (n) => 2 ** Math.floor(Math.log2(n));
 const clamp = (n, lo, hi) => Math.min(hi, Math.max(lo, n));
 
+// The longest accept queue the kernel file will allow. Programs that set their
+// own backlog must not exceed it.
+export function listenBacklog(s) {
+  const conns = PEAK_CONNS[s.conns];
+  return conns >= 1_000_000 ? 65535 : conns >= 100_000 ? 16384 : 4096;
+}
+
 export function human(bytes) {
   if (bytes >= GiB) return `${+(bytes / GiB).toFixed(1)} GiB`;
   if (bytes >= MiB) return `${+(bytes / MiB).toFixed(1)} MiB`;
@@ -50,6 +59,7 @@ export function generate(s) {
   const since = (maj, min) => kMajor > maj || (kMajor === maj && kMinor >= min);
   const has = (x) => s.extras.includes(x);
   const net = (x) => s.netopts.includes(x);
+  const runs = (x) => s.programs.includes(x);
   const role = (...r) => r.includes(s.role);
 
   const ram = s.ram * GiB;
@@ -121,7 +131,7 @@ export function generate(s) {
     }
   }
 
-  if (role('file') || (desktop && s.storage === 'hdd')) {
+  if (role('file', 'torrent') || (desktop && s.storage === 'hdd')) {
     set('memory', 'vm.vfs_cache_pressure', 50, 100,
       'Holds on to cached directory and file metadata longer, so listing and opening files needs fewer disk reads.');
   }
@@ -144,18 +154,19 @@ export function generate(s) {
       'Containers share this limit setting with the host, and databases or search engines in containers often need more than the default.');
   }
 
-  if (has('redis') || k8s) {
+  if (runs('redis') || k8s) {
     set('memory', 'vm.overcommit_memory', 1, 0,
-      has('redis')
+      runs('redis')
         ? 'Redis forks to save its data. Without this, the fork can be refused even when there is enough memory, and the save fails.'
         : 'The value the kubelet expects. Kubernetes manages memory through requests and limits instead.');
   }
 
-  if (has('postgres') && role('db') && s.ram >= 32) {
-    const pages = Math.ceil((ram * 0.25 * 1.05) / (2 * MiB));
+  if (runs('postgres') && s.pgHuge === 'on') {
+    // Shared memory is shared_buffers plus a few percent of bookkeeping.
+    const mb = postgresSharedBuffers(s, memoryPlan(s));
+    const pages = Math.ceil((mb * 1.06 + 64) / 2);
     set('memory', 'vm.nr_hugepages', pages, 0,
-      `Optional, off by default. Reserves ${human(pages * 2 * MiB)} of 2 MiB huge pages, enough for shared_buffers at 25% of RAM. The memory is unusable for anything else, so match it to your real shared_buffers and set huge_pages = try before enabling it.`,
-      { optional: true });
+      `Reserves ${human(pages * 2 * MiB)} of 2 MiB huge pages for PostgreSQL, to match its shared_buffers. Nothing else can use this memory, so update it if you change shared_buffers.`);
   }
 
   if (role('latency', 'gaming') && since(5, 9)) {
@@ -174,7 +185,7 @@ export function generate(s) {
     set('limits', 'fs.inotify.max_user_instances', containers ? 8192 : 1024, 128,
       'Raises how many programs per user can watch files at once. The default of 128 is easy to hit.');
   }
-  if (role('db', 'vmhost')) {
+  if (role('db', 'vmhost') || runs('mysql')) {
     set('limits', 'fs.aio-max-nr', 1048576, 65536,
       'Allows more asynchronous disk requests system-wide. Databases and VM disks can use up the default, and nothing is reserved up front.');
   }
@@ -227,10 +238,13 @@ export function generate(s) {
 
     const sockDefault = since(6, 18) ? 4 * MiB : 212992;
     let sock = Math.min(target, 256 * MiB);
+    if (role('torrent')) sock = Math.max(sock, 4 * MiB);
     if (has('quic')) sock = Math.max(sock, 7_500_000);
-    if (sock > sockDefault && (has('quic') || sock >= 8 * MiB || mbps >= 10_000)) {
+    if (sock > sockDefault && (has('quic') || role('torrent') || sock >= 8 * MiB || mbps >= 10_000)) {
       const why = has('quic')
         ? 'QUIC runs over UDP, which does not resize its own buffers. This lets HTTP/3 servers and clients ask for the size they need.'
+        : role('torrent')
+        ? 'Most BitTorrent traffic uses uTP, which runs over UDP and sends every peer through the same few sockets. The default buffer can overflow and drop packets. Transmission, for example, asks for 4 MiB.'
         : 'The most a program may request for itself. TCP sizes its own buffers without this, but transfer tools and UDP programs depend on it.';
       set('buffers', 'net.core.rmem_max', sock, sockDefault, why);
       set('buffers', 'net.core.wmem_max', sock, sockDefault, 'The matching limit for sending.');
@@ -248,7 +262,7 @@ export function generate(s) {
     set('tcp', 'net.core.default_qdisc', 'fq_codel', 'fq_codel with systemd, else pfifo_fast',
       'Keeps queues short so one large download does not add delay for everyone behind this router.');
   }
-  if (!lan && role('web', 'app', 'file', 'general', 'containers')) {
+  if (!lan && role('web', 'app', 'file', 'torrent', 'general', 'containers')) {
     set('tcp', 'net.ipv4.tcp_slow_start_after_idle', 0, 1,
       'Keeps long-lived connections at full speed after a pause instead of ramping up again.');
   }
@@ -284,7 +298,7 @@ export function generate(s) {
 
   // ---- Queues -----------------------------------------------------------
   if (server && !role('router')) {
-    const backlog = conns >= 1_000_000 ? 65535 : conns >= 100_000 ? 16384 : 4096;
+    const backlog = listenBacklog(s);
     const def = since(5, 4) ? 4096 : 128;
     if (backlog > def) {
       set('queues', 'net.core.somaxconn', backlog, def,
@@ -440,7 +454,7 @@ export function generate(s) {
     .sort(([a, i], [b, j]) => order.get(a.section) - order.get(b.section) || i - j)
     .map(([x]) => ({ ...x, doc: docUrl(x.key) }));
 
-  return { settings: list, notes: notes(s, { since, has, net, role, forwards, k8s, ipv6, strict, list, conns }), untouched: untouched(s, { has, role, k8s, strict, since }) };
+  return { settings: list, notes: notes(s, { since, has, runs, net, role, forwards, k8s, ipv6, strict, list, conns }), untouched: untouched(s, { has, runs, role, k8s, strict, since }) };
 }
 
 // Keys a container can set for itself because they belong to its own network
@@ -477,16 +491,20 @@ function notes(s, c) {
   if (c.forwards) {
     out.push(['Forwarding needs a firewall', 'This machine will now pass traffic between its networks. Make sure your firewall rules say which traffic is allowed.']);
   }
-  if (c.conns >= 10_000) {
-    out.push(['Raise the service\'s file limit too', 'Each connection needs a file descriptor, and that limit is set per service. With systemd, add LimitNOFILE=1048576 to the unit\'s [Service] section.']);
+  if (c.role('torrent')) {
+    out.push(['Set the connection limits in your client', 'qBittorrent, Transmission and Deluge have their own limits on peers and open files, usually well below what the kernel allows. These settings make no difference until those are raised.']);
+    out.push(['Your router may be the real limit', 'BitTorrent talks to thousands of addresses, which can fill the connection table on a home router and slow down everyone on the network. If that happens, lower the peer limit in your client.']);
+  }
+  if (c.conns >= 10_000 || c.role('torrent')) {
+    out.push(['Raise the service\'s file limit too', 'Each connection and open file needs a file descriptor, and that limit is set per service. Tick “Service limits” at the top to make the file that raises it.']);
   }
   if (keys.has('net.core.somaxconn')) {
-    out.push(['Raise the listen backlog in your server', 'The kernel limit is only a ceiling. In nginx it is the backlog= option on listen; most other servers have an equivalent.']);
+    out.push(['Raise the listen backlog in your server', 'The kernel limit is only a ceiling. Tick nginx at the top for its setting. Most other servers have an equivalent.']);
   }
   if (keys.has('net.ipv4.ip_local_port_range')) {
     out.push(['Check ports above 10240', 'A service that listens there, such as MongoDB on 27017, can find its port taken by an outgoing connection at startup. List those ports in net.ipv4.ip_local_reserved_ports.']);
   }
-  if (c.has('elastic') || c.role('db')) {
+  if (c.has('elastic') || c.role('db') || c.runs('mysql')) {
     out.push(['Check transparent huge pages', 'Many databases ask for them to be set to madvise or never. That is controlled in /sys, not by sysctl, so follow your database\'s documentation.']);
   }
   if (c.k8s) {
@@ -514,7 +532,7 @@ function untouched(s, c) {
   if (c.since(5, 13)) out.push(['kernel.sched_* latency settings', 'Most scheduler settings moved out of sysctl in Linux 5.13, so old values only cause errors.']);
   if (s.distro !== 'alpine') out.push(['fs.file-max', 'systemd already sets it to the maximum. The limit you actually reach is the one set per service.']);
   if (c.role('web')) out.push(['net.ipv4.tcp_fastopen', 'Some firewalls and middleboxes mishandle it, and most browsers have dropped support.']);
-  if (c.has('postgres')) out.push(['vm.overcommit_memory = 2', 'PostgreSQL\'s manual suggests it for dedicated servers, but with the wrong ratio it makes programs fail with memory still free. Test it before using it.']);
+  if (c.runs('postgres')) out.push(['vm.overcommit_memory = 2', 'PostgreSQL\'s manual suggests it for dedicated servers, but with the wrong ratio it makes programs fail with memory still free. Test it before using it.']);
   if (c.strict) out.push(['user.max_user_namespaces', 'Setting it to 0 closes off some attacks but breaks browser sandboxes, Flatpak and rootless containers.']);
   return out.map(([key, why]) => ({ key, why }));
 }
@@ -532,9 +550,12 @@ function wrap(text, width = 62) {
   return lines;
 }
 
+// Two programs can share a setting name, so switches use a name with a prefix.
+export const settingId = (x) => (x.program ? `${x.program}:${x.key}` : x.key);
+
 // Settings the user switched off are dropped; optional ones start switched off.
 export function isEnabled(setting, overrides = {}) {
-  return overrides[setting.key] ?? !setting.optional;
+  return overrides[settingId(setting)] ?? !setting.optional;
 }
 
 export function activeSettings(result, overrides) {
@@ -545,23 +566,36 @@ export function modulesFor(active) {
   return [...new Set(active.map((x) => x.module).filter(Boolean))];
 }
 
-// Returns an array of { type, text, key?, value? } so the page can style
+// How a file is written. Programs override what differs from sysctl.
+const SYSCTL_FORMAT = {
+  path: FILE_PATH,
+  comment: '#',
+  sections: SECTIONS,
+  header: '',
+  line: () => ['', ' = ', ''],
+};
+
+// Returns an array of { type, text, key?, value?, parts? } so the page can style
 // lines without re-parsing them.
 export function renderLines(result, { overrides = {}, comments = true, summary = '' } = {}) {
+  const f = { ...SYSCTL_FORMAT, ...result.format };
   const active = activeSettings(result, overrides);
   const lines = [];
-  const comment = (text) => lines.push({ type: 'comment', text: text ? `# ${text}` : '#' });
+  let indent = '';
+  const comment = (text) => lines.push({ type: 'comment', text: `${indent}${f.comment} ${text}` });
   const blank = () => lines.push({ type: 'blank', text: '' });
 
-  comment(FILE_PATH);
+  comment(f.path);
   comment('Generated by https://sysctl.online');
   if (summary) wrap(summary).forEach(comment);
+  if (f.header) { blank(); lines.push({ type: 'heading', text: f.header }); }
 
-  for (const [id, title] of SECTIONS) {
+  for (const [id, title, block] of f.sections) {
     const group = active.filter((x) => x.section === id);
     if (!group.length) continue;
     blank();
-    lines.push({ type: 'heading', text: `# --- ${title} ---` });
+    lines.push({ type: 'heading', text: `${f.comment} --- ${title} ---` });
+    if (block) { lines.push({ type: 'heading', text: `${block} {` }); indent = '    '; }
     let lastWhy = null;
     for (const x of group) {
       if (comments && x.why !== lastWhy) {
@@ -569,8 +603,10 @@ export function renderLines(result, { overrides = {}, comments = true, summary =
         wrap(x.why).forEach(comment);
       }
       lastWhy = x.why;
-      lines.push({ type: 'setting', text: `${x.key} = ${x.value}`, key: x.key, value: x.value });
+      const [before, middle, after] = f.line(x);
+      lines.push({ type: 'setting', text: `${indent}${before}${x.key}${middle}${x.value}${after}`, parts: [indent + before, middle, after], key: x.key, value: x.value });
     }
+    if (block) { indent = ''; lines.push({ type: 'heading', text: '}' }); }
   }
   return lines;
 }

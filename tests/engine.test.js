@@ -1,8 +1,10 @@
 // Plain assertions with no framework. Run with `node tests/engine.test.js`,
 // or open tests/index.html through a local web server.
 
-import { QUESTIONS, defaults, sanitize } from '../js/questions.js';
-import { generate, renderText, modulesFor, SECTIONS } from '../js/engine.js';
+import { QUESTIONS, defaults, sanitize, effective } from '../js/questions.js';
+import { generate, renderText, modulesFor, SECTIONS, listenBacklog } from '../js/engine.js';
+import { generateAll } from '../js/programs/index.js';
+import { memoryPlan } from '../js/memory.js';
 import { parseDetection } from '../js/detect.js';
 import { steps, heredoc } from '../js/install.js';
 
@@ -17,6 +19,10 @@ const conf = (over = {}) => {
   const r = generate({ ...defaults(), ...over });
   return Object.fromEntries(r.settings.map((x) => [x.key, x.value]));
 };
+const ALL = QUESTIONS.find((q) => q.id === 'programs').options.map(([id]) => id);
+const all = (over = {}) => generateAll(effective({ ...defaults(), programs: ALL, ...over }));
+const file = (id, over = {}) => all({ programs: [id], ...over }).files.find((f) => f.id === id);
+const values = (f) => Object.fromEntries(f.settings.map((x) => [x.key, x.value]));
 const last = (v) => Number(v.split(' ').pop());
 
 // Every combination of the answers that matter most.
@@ -65,6 +71,13 @@ test('buffers follow bandwidth and distance', () => {
   ok(!('net.ipv4.tcp_rmem' in conf({ speed: '100', distance: 'world', kernel: '6.16' })), '6.16 default is enough');
 });
 
+test('bittorrent servers get UDP buffers for uTP', () => {
+  const c = conf({ role: 'torrent', speed: '100', distance: 'region' });
+  ok(Number(c['net.core.rmem_max']) >= 4194304 && Number(c['net.core.wmem_max']) >= 4194304);
+  eq(c['vm.vfs_cache_pressure'], '50');
+  ok(!('net.core.rmem_max' in conf({ role: 'torrent', speed: '100', distance: 'region', kernel: '6.18' })), '6.18 default is enough');
+});
+
 test('somaxconn is left alone when the default is enough', () => {
   eq(conf({ kernel: '5.3' })['net.core.somaxconn'], '4096');
   ok(!('net.core.somaxconn' in conf({ kernel: '5.4' })));
@@ -86,10 +99,10 @@ test('containers only get settings from their own namespace', () => {
 });
 
 test('optional settings stay out of the file until switched on', () => {
-  const r = generate({ ...defaults(), role: 'db', extras: ['postgres'], ram: 64 });
-  ok(!renderText(r).includes('nr_hugepages'));
-  ok(renderText(r, { overrides: { 'vm.nr_hugepages': true } }).includes('vm.nr_hugepages = '));
-  ok(!renderText(r, { overrides: { 'kernel.panic': false } }).includes('kernel.panic'));
+  const r = file('redis', { cores: 16 });
+  ok(!renderText(r).includes('io-threads'));
+  ok(renderText(r, { overrides: { 'redis:io-threads': true } }).includes('io-threads 8'));
+  ok(!renderText(generate(defaults()), { overrides: { 'kernel.panic': false } }).includes('kernel.panic'));
 });
 
 test('file output is clean', () => {
@@ -101,7 +114,9 @@ test('file output is clean', () => {
 
 test('untrusted state cannot inject anything', () => {
   const s = sanitize({ role: 'x\nkernel.panic=1', kernel: '6.1\nSYSCTL_ONLINE\nrm', ram: 'NaN', extras: 'redis,evil', speed: '1' });
-  eq([s.role, s.kernel, s.ram, s.extras, s.speed], ['general', '6.1', 8, ['redis'], '1000']);
+  eq([s.role, s.kernel, s.ram, s.extras, s.programs, s.speed], ['general', '6.1', 8, [], ['redis'], '1000']);
+  for (const bad of ['../../etc/x', 'a b', 'a;reboot', 'a\nb', '$(id)', '-x', '']) eq(sanitize({ svName: bad }).svName, 'myapp', bad);
+  eq(sanitize({ svName: 'qbittorrent-nox@me.service' }).svName, 'qbittorrent-nox@me');
 });
 
 test('red hat systems are not moved off strict reverse-path filtering', () => {
@@ -110,9 +125,81 @@ test('red hat systems are not moved off strict reverse-path filtering', () => {
   eq(conf({ distro: 'rhel', role: 'router' })['net.ipv4.conf.all.rp_filter'], '2');
 });
 
+test('every program file is well formed on every kind of machine', () => {
+  const options = (id) => QUESTIONS.find((q) => q.id === id).options.map(([x]) => x);
+  // Walk each program's own choices together, rather than every combination.
+  const own = QUESTIONS.filter((q) => /^(pg|my|rd|ng|php|zfs|sv)[A-Z]/.test(q.id) && q.type === 'radio');
+  for (const ram of [0.5, 1, 4, 32, 512]) for (const cores of [1, 4, 64]) for (const storage of options('storage'))
+    for (const distro of options('distro')) for (const role of ['general', 'db', 'vmhost', 'file']) for (const conns of options('conns'))
+      for (let i = 0; i < 3; i++) {
+        const picks = Object.fromEntries(own.map((q) => [q.id, q.options[i % q.options.length][0]]));
+        const { files, plan } = all({ ram, cores, storage, distro, role, conns, ...picks });
+        const where = JSON.stringify({ ram, cores, storage, distro, role, conns, i });
+        if (ram >= 1) ok(!plan.over, `over budget ${where}`);
+        for (const f of files) {
+          const text = renderText(f);
+          ok(!/undefined|NaN|Infinity|null|\be\+/.test(text), `bad text in ${f.id} ${where}`);
+          ok(f.fileName && f.stepsFor(f.settings).every((x) => x.title && x.body && x.code && !/undefined|null/.test(x.code.replace(/\/dev\/null|is not null/g, ''))), `bad steps ${f.id} ${where}`);
+          ok(new Set(f.settings.map((x) => x.key)).size === f.settings.length, `duplicate key in ${f.id}`);
+          for (const x of f.settings) ok((x.value !== x.def || f.id === 'sysctl' || f.id === 'php') && x.why && x.def && (x.doc || x.key.startsWith('dev.')) && (f.format?.sections ?? SECTIONS).some(([id]) => id === x.section), `${f.id} ${x.key}=${x.value} default ${x.def}`);
+        }
+      }
+});
+
+test('memory amounts you enter are respected, and overcommitting is flagged', () => {
+  const p = memoryPlan({ ...defaults(), ram: 16, programs: ['postgres', 'redis'], pgMem: 8 });
+  eq(p.items.find((x) => x.id === 'postgres').mb, 8192);
+  ok(!p.over && memoryPlan({ ...defaults(), ram: 8, programs: ['postgres'], pgMem: 12 }).over);
+});
+
+test('postgres sizes look right on a dedicated server', () => {
+  const c = values(file('postgres', { role: 'db', ram: 64, cores: 16, pgVersion: '17' }));
+  ok(c.shared_buffers === '16GB' || /^(14|15|16)\d{3}MB$/.test(c.shared_buffers), c.shared_buffers);
+  eq([c.random_page_cost, c.effective_io_concurrency, c.jit, c.max_parallel_workers], ['1.1', '200', 'off', '16']);
+  ok(!('jit' in values(file('postgres', { pgVersion: '19' }))));
+});
+
+test('postgres huge pages match the kernel file', () => {
+  const { files } = all({ programs: ['postgres'], role: 'db', ram: 64, pgHuge: 'on' });
+  const pages = Number(values(files[0])['vm.nr_hugepages']);
+  const sb = values(files[1]).shared_buffers;
+  const mb = sb.endsWith('GB') ? parseInt(sb, 10) * 1024 : parseInt(sb, 10);
+  ok(pages * 2 > mb * 1.03 && pages * 2 < mb * 1.1, `${pages} pages for ${sb}`);
+  ok(!('vm.nr_hugepages' in values(all({ programs: [], pgHuge: 'on' }).files[0])), 'hidden answers must not count');
+});
+
+test('mysql uses the right names and units for each version', () => {
+  const v = (f, o) => values(file('mysql', { ram: 16, role: 'db', myFlavor: f, ...o }));
+  ok('innodb_log_file_size' in v('mariadb') && 'innodb_redo_log_capacity' in v('mysql84') && 'loose_innodb_redo_log_capacity' in v('mysql80'));
+  eq(v('mysql84', { storage: 'hdd' }).innodb_io_capacity, '200');
+  ok(!('innodb_io_capacity' in v('mysql84', { storage: 'nvme' })) && !('sync_binlog' in v('mariadb', { mySafe: 'relaxed' })));
+});
+
+test('backlogs agree with the kernel file', () => {
+  const { files } = all({ conns: 'l', role: 'web' });
+  const kernel = values(files[0])['net.core.somaxconn'];
+  eq(values(files.find((f) => f.id === 'redis'))['tcp-backlog'], kernel);
+  eq(String(listenBacklog({ conns: 'l' })), kernel);
+});
+
+test('php process counts are consistent', () => {
+  for (const ram of [0.5, 1, 2, 8, 64, 512]) for (const cores of [1, 2, 32]) {
+    const c = values(file('php', { ram, cores }));
+    const n = (k, d) => Number(c[`pm.${k}`] ?? d);
+    ok(n('min_spare_servers') <= n('start_servers') && n('start_servers') <= n('max_spare_servers') && n('max_spare_servers') <= n('max_children'), JSON.stringify(c));
+  }
+});
+
+test('zfs limits are never low enough to be ignored', () => {
+  for (const ram of [0.5, 4, 64, 2048]) for (const role of ['general', 'vmhost']) for (const zfsMem of [null, 0.05]) {
+    const bytes = Number(values(file('zfs', { ram, role, zfsMem })).zfs_arc_max);
+    ok(bytes > (ram * 1024 ** 3) / 32 && bytes >= 64 * 1024 ** 2, `${ram} ${bytes}`);
+  }
+});
+
 test('detection output is understood', () => {
-  const { answers } = parseDetection('distro=ubuntu debian\nkernel=6.8.0-45-generic\nvirt=none\nmem_kb=65743212\nswap=/dev/zram0\nnodes=2\ndisk=sda 1\ndisk=nvme0n1 0\nnic=-1\nnic=10000\nipv6=yes\nend=1');
-  eq(answers, { distro: 'debian', kernel: '6.8', platform: 'metal', ram: 63, swap: 'zram', numa: '2', storage: 'nvme', speed: '10000', ipv6: true });
+  const { answers } = parseDetection('distro=ubuntu debian\nkernel=6.8.0-45-generic\ncpus=12\nvirt=none\nmem_kb=65743212\nswap=/dev/zram0\nnodes=2\ndisk=sda 1\ndisk=nvme0n1 0\nnic=-1\nnic=10000\nipv6=yes\nend=1');
+  eq(answers, { distro: 'debian', kernel: '6.8', cores: 12, platform: 'metal', ram: 63, swap: 'zram', numa: '2', storage: 'nvme', speed: '10000', ipv6: true });
   const vps = parseDetection('distro=rocky rhel centos fedora\nkernel=5.14.0\nvirt=kvm\nmem_kb=980000\nnodes=1\ndisk=vda 1\nnic=-1').answers;
   eq([vps.distro, vps.platform, vps.ram, vps.swap, vps.storage, vps.speed], ['rhel', 'vm', 1, 'none', undefined, undefined]);
   eq(parseDetection('nonsense').found, []);

@@ -2,8 +2,8 @@
 
 import { FILE_NAME, FILE_PATH } from './engine.js';
 
-export function heredoc(text, su = 'sudo') {
-  return `${su} tee ${FILE_PATH} >/dev/null <<'SYSCTL_ONLINE'\n${text}SYSCTL_ONLINE`;
+export function heredoc(text, su = 'sudo', path = FILE_PATH) {
+  return `${su} tee ${path} >/dev/null <<'SYSCTL_ONLINE'\n${text}SYSCTL_ONLINE`;
 }
 
 export function steps(state, modules) {
