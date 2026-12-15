@@ -93,6 +93,7 @@ legend, .field > label { display: block; font-weight: 650; padding: 0; margin-bo
 .result-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: .25rem 1rem; padding: .8rem 1.1rem 0; }
 .result-head h2 { font-size: 1.125rem; }
 #count { color: var(--soft); }
+#switched { padding: .6rem 1.1rem; background: var(--mark); font-size: .9375rem; overflow-wrap: anywhere; max-height: 7rem; overflow-y: auto; }
 #out { flex: 1; min-height: 12rem; overflow: auto; padding: .9rem 0; font-size: .875rem; line-height: 1.55; }
 #out:focus-visible { outline-offset: -3px; }
 #out .row { display: block; width: max-content; min-width: 100%; padding: 0 1.1rem; min-height: 1.55em; }

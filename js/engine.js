@@ -348,8 +348,10 @@ export function generate(s) {
   // ---- Security ---------------------------------------------------------
   const strict = s.security === 'hardened';
   if (s.security !== 'none') {
-    if (!k8s) {
-      const strictRp = strict && !net('multihomed') && !forwards;
+    // Red Hat systems may already ship strict mode, and writing 2 would loosen it.
+    const strictRp = strict && !net('multihomed') && !forwards;
+    const keepsOwn = s.distro === 'rhel' && !strict && !net('multihomed') && !forwards;
+    if (!k8s && !keepsOwn) {
       for (const scope of ['all', 'default']) {
         set('netsec', `net.ipv4.conf.${scope}.rp_filter`, strictRp ? 1 : 2, '0, or 2 with systemd',
           strictRp

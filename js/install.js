@@ -12,8 +12,8 @@ export function steps(state, modules) {
   const list = [
     {
       title: 'Save your current settings',
-      body: 'This gives you something to compare against later.',
-      code: `${su} sysctl -a > ~/sysctl-before.txt 2>/dev/null`,
+      body: 'This gives you something to compare against later. Only you can read the copy, because it can include private values.',
+      code: `(umask 077; ${su} sysctl -a > ~/sysctl-before.txt 2>/dev/null)`,
     },
     {
       title: 'Put the file in place',

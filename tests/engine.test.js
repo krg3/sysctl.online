@@ -104,6 +104,12 @@ test('untrusted state cannot inject anything', () => {
   eq([s.role, s.kernel, s.ram, s.extras, s.speed], ['general', '6.1', 8, ['redis'], '1000']);
 });
 
+test('red hat systems are not moved off strict reverse-path filtering', () => {
+  ok(!('net.ipv4.conf.all.rp_filter' in conf({ distro: 'rhel' })));
+  eq(conf({ distro: 'rhel', security: 'hardened' })['net.ipv4.conf.all.rp_filter'], '1');
+  eq(conf({ distro: 'rhel', role: 'router' })['net.ipv4.conf.all.rp_filter'], '2');
+});
+
 test('detection output is understood', () => {
   const { answers } = parseDetection('distro=ubuntu debian\nkernel=6.8.0-45-generic\nvirt=none\nmem_kb=65743212\nswap=/dev/zram0\nnodes=2\ndisk=sda 1\ndisk=nvme0n1 0\nnic=-1\nnic=10000\nipv6=yes\nend=1');
   eq(answers, { distro: 'debian', kernel: '6.8', platform: 'metal', ram: 63, swap: 'zram', numa: '2', storage: 'nvme', speed: '10000', ipv6: true });

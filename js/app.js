@@ -142,6 +142,10 @@ function renderConfig() {
     if (y < out.scrollTop || y > out.scrollTop + out.clientHeight - 40) out.scrollTop = Math.max(0, y - out.clientHeight / 3);
   }
   previous = now;
+  // A shared link can arrive with settings switched off, so always say so.
+  const off = result.settings.filter((x) => !x.optional && !isEnabled(x, overrides)).map((x) => x.key);
+  $('switched').hidden = !off.length;
+  $('switched').textContent = `Switched off: ${off.join(', ')}`;
   $('count').textContent = `${now.size} settings`;
   $('jump').textContent = `See your config (${now.size} settings)`;
 }

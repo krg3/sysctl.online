@@ -3,7 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'; require-trusted-types-for 'script'">
+<meta name="referrer" content="no-referrer">
 <title>sysctl.conf generator for Linux | sysctl.online</title>
 <meta name="description" content="Answer a few questions about your Linux system and get a sysctl.conf tuned for its hardware, network and workload, with a reason for every setting.">
 <link rel="canonical" href="https://sysctl.online/">
@@ -60,6 +61,7 @@
         <button type="button" class="btn" id="copy-cmd" title="Copies a command that creates the file when pasted into a terminal">Copy as command</button>
         <label class="toggle"><input type="checkbox" id="comments" checked> Comments</label>
       </div>
+      <p id="switched" role="status" hidden></p>
       <pre id="out" tabindex="0" aria-label="Generated configuration file"></pre>
     </section>
   </div>

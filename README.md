@@ -19,8 +19,24 @@ Without Node, open http://localhost:8000/tests/ while the server is running.
 
 ## Deploy
 
-Serve the repository root from any static host (GitHub Pages, Cloudflare Pages,
-Netlify, nginx) and point `sysctl.online` at it. There is nothing to build.
+Publish `index.html`, `assets/`, `css/` and `js/` to any static host and point
+`sysctl.online` at it. There is nothing to build. Never publish `.git`.
+
+Visitors run what this site gives them as root, so anyone who can alter the site
+in transit or on the server can take over their machines. In production:
+
+- Serve it over HTTPS only and redirect HTTP.
+- Keep the files owned by an account the web server cannot write as.
+- Keep third-party scripts, analytics included, off the page.
+- Send these headers:
+
+      Strict-Transport-Security: max-age=31536000
+      Content-Security-Policy: frame-ancestors 'none'
+      X-Content-Type-Options: nosniff
+      Cache-Control: no-cache
+
+`frame-ancestors` only works as a header. The rest of the policy is in
+`index.html`, and browsers enforce both.
 
 ## Where things are
 
